@@ -1,0 +1,11 @@
+/captures/
+/native/
+/builds/
+node_modules/
+*.vpk
+*.vxml_c
+*.vcss_c
+*.vjs_c
+/backups/
+__pycache__/
+*.pyc

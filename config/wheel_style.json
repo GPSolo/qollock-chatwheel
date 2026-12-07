@@ -1,0 +1,10 @@
+{
+  "subOptions": {
+    "ringInner": 0.21,
+    "ringOuter": 0.40,
+    "iconRadiusGap": 12,
+    "iconAngularGap": 4,
+    "iconMinSize": 48,
+    "fontSize": 22
+  }
+}
