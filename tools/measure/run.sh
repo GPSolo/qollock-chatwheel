@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install builds/NAME.vpk as pak11, start the game with -condebug, sample its memory every 10 s until it exits
+# Install builds/NAME.vpk as pak10 (CW_ADDON overrides the name; with the mod installed too, two copies of the wheel layout would conflict), start the game with -condebug, sample its memory every 10 s until it exits
 # (cw_measure.js enters dl_midtown 100 s after the HUD loads, returns to the hideout at 215 s and quits at 270 s), then print a summary.
 # usage: [DEADLOCK_DIR=.../Deadlock/game/citadel] run.sh NAME LABEL.  Needs Steam running. Refuses to start while the game is already running.
 set -euo pipefail
@@ -7,8 +7,9 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 NAME="$1"; LABEL="$2"
 DIR="${DEADLOCK_DIR:-$HOME/.local/share/Steam/steamapps/common/Deadlock/game/citadel}"   # the game's citadel folder
 pgrep -f 'deadlock.exe' >/dev/null && { echo "the game is running" >&2; exit 1; }
-cp "$ROOT/builds/$NAME.vpk" "$DIR/addons/.t.tmp" && mv -f "$DIR/addons/.t.tmp" "$DIR/addons/pak11_dir.vpk"
-cmp "$ROOT/builds/$NAME.vpk" "$DIR/addons/pak11_dir.vpk"
+ADDON="${CW_ADDON:-pak10_dir.vpk}"
+cp "$ROOT/builds/$NAME.vpk" "$DIR/addons/.t.tmp" && mv -f "$DIR/addons/.t.tmp" "$DIR/addons/$ADDON"
+cmp "$ROOT/builds/$NAME.vpk" "$DIR/addons/$ADDON"
 OUT=/tmp/measure_$LABEL; rm -f "$OUT.csv"
 START=$(date +%s); LAUNCH=$(date +%H:%M:%S)
 (nohup steam -applaunch 1422450 -condebug >/tmp/steam_launch.log 2>&1 &)

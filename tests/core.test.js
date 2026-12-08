@@ -13,32 +13,30 @@ const index = core.buildIndex(data, localize);
 const C4 = 16 * 15 * 14 * 13 / 24; // 1820
 const quad = (children, featured = 0) => ({ children, featured });
 
-test("ids follow base + shown*C(capacity,4) + a + C(b,2) + C(c,3) + C(d,4)", () => {
+test("ids follow base + a + C(b,2) + C(c,3) + C(d,4)", () => {
     assert.equal(core.encodeQuad(data, quad([0, 1, 2, 3])), 1000);               // the first set has rank 0
-    assert.equal(core.encodeQuad(data, quad([0, 1, 2, 3], 3)), 1000 + 3 * C4);
+    assert.equal(core.encodeQuad(data, quad([0, 1, 2, 3], 3)), 1000);            // the title does not change the id
     assert.equal(core.encodeQuad(data, quad([0, 1, 2, 4])), 1000 + 1);          // C(4,4) = 1
-    assert.equal(core.encodeQuad(data, quad([2, 4, 7, 11], 1)), 1000 + C4 + 2 + 6 + 35 + 330);
+    assert.equal(core.encodeQuad(data, quad([2, 4, 7, 11], 1)), 1000 + 2 + 6 + 35 + 330);
 });
 
 test("the id does not depend on the pool size", () => {
     const small = { ...data, pool: pool.slice(0, 8) };
-    assert.equal(core.encodeQuad(small, quad([1, 3, 5, 7], 2)), core.encodeQuad(data, quad([1, 3, 5, 7], 2)));
+    assert.equal(core.encodeQuad(small, quad([1, 3, 5, 7])), core.encodeQuad(data, quad([1, 3, 5, 7])));
 });
 
 test("every valid quad round-trips and no two share an id", () => {
     const seen = new Set();
     let count = 0;
     for (let a = 0; a < 12; a++) for (let b = a + 1; b < 12; b++) for (let c = b + 1; c < 12; c++) for (let d = c + 1; d < 12; d++) {
-        for (let featured = 0; featured < 4; featured++) {
-            const q = quad([a, b, c, d], featured);
-            const id = core.encodeQuad(data, q);
-            assert.ok(!seen.has(id));
-            seen.add(id);
-            count++;
-            assert.deepEqual(core.decodeQuad(data, id), q);
-        }
+        const q = quad([a, b, c, d]);
+        const id = core.encodeQuad(data, q);
+        assert.ok(!seen.has(id));
+        seen.add(id);
+        count++;
+        assert.deepEqual(core.decodeQuad(data, id), q);
     }
-    assert.equal(count, 4 * 495); // 4 shown phrases x C(12,4) sets
+    assert.equal(count, 495); // C(12,4) sets
     assert.equal(seen.size, count);
 });
 
@@ -52,7 +50,7 @@ test("encode and decode reject anything that is not a valid quad", () => {
     assert.equal(core.decodeQuad(data, 999), null);
     assert.equal(core.decodeQuad(data, 63), null);                      // a plain phrase id
     assert.equal(core.decodeQuad(data, 1.5), null);
-    assert.equal(core.decodeQuad(data, 1000 + 4 * C4), null);
+    assert.equal(core.decodeQuad(data, 1000 + C4), null);
     assert.equal(core.decodeQuad(data, core.encodeQuad(data, quad([8, 9, 10, 11])) + 1), null); // children 0.. beyond the pool
 });
 
@@ -106,7 +104,7 @@ test("wheel entries group into 8 sectors and classify", () => {
     const groups = core.groupWheelEntries(wheel);
     assert.equal(groups.length, 8);
     const kinds = groups.map(g => core.classifySlot(data, index, g));
-    const expected = quad([0, 2, 5, 6], 1);
+    const expected = quad([0, 2, 5, 6], 0);
     assert.deepEqual(kinds[0], { kind: "quad", label: "Go Farm", quad: expected, id: core.encodeQuad(data, expected) });
     assert.equal(kinds[1].kind, "single");
     assert.equal(kinds[1].id, 107);
@@ -125,12 +123,16 @@ test("a group with the wrong number of sectors is rejected", () => {
     assert.equal(core.groupWheelEntries([{ depth: 1, label: "x" }]), null);
 });
 
-test("a sector that is not four pool phrases in pool order showing one of them is not claimed as ours", () => {
+test("a sector of four pool phrases in pool order is ours whatever its label says", () => {
     const kind = (label, children) => core.classifySlot(data, index, { label, children }).kind;
     const four = ["Go Rat", "Split Push", "Steal Farm", "Retreat"];
-    assert.equal(kind("Split Push", four), "quad");
-    assert.equal(kind("Retreat", four), "quad");
-    assert.equal(kind("Yes", four), "nativeGroup");                                              // shows none of them
+    const id = core.encodeQuad(data, quad([0, 1, 3, 6]));
+    for (const label of ["Go Rat", "Yes", "Split Push", "Retreat"]) {
+        const found = core.classifySlot(data, index, { label, children: four });
+        assert.equal(found.kind, "quad", label);
+        assert.equal(found.id, id, label);
+        assert.deepEqual(found.quad, quad([0, 1, 3, 6]), label);
+    }
     assert.equal(kind("Go Rat", ["Split Push", "Go Rat", "Steal Farm", "Retreat"]), "nativeGroup");   // not in pool order
     assert.equal(kind("Go Rat", ["Go Rat", "Go Rat", "Steal Farm", "Retreat"]), "nativeGroup");       // repeated
     assert.equal(kind("Go Rat", ["Go Rat", "Split Push", "Nope", "Retreat"]), "nativeGroup");
@@ -147,7 +149,7 @@ test("the lower sectors report their sub-options in reverse, and are decoded acc
     const four = ["Go Rat", "Split Push", "Steal Farm", "Retreat"];
     const upright = { label: "Split Push", children: four };
     const reversed = { label: "Split Push", children: four.slice().reverse() };
-    const expected = core.encodeQuad(data, { children: [0, 1, 3, 6], featured: 1 });
+    const expected = core.encodeQuad(data, { children: [0, 1, 3, 6], featured: 0 });
     for (const slot of [0, 1, 2, 6, 7]) {
         assert.equal(core.classifySlot(data, index, upright, slot).id, expected, "slot " + slot);
         assert.equal(core.classifySlot(data, index, reversed, slot).kind, "nativeGroup", "slot " + slot);
@@ -157,4 +159,72 @@ test("the lower sectors report their sub-options in reverse, and are decoded acc
         assert.equal(core.classifySlot(data, index, upright, slot).kind, "nativeGroup", "slot " + slot);
     }
     assert.deepEqual(core.REVERSED_SLOTS, [3, 4, 5]);
+});
+
+const mixed = [
+    { kind: "quad", quad: quad([1, 3, 5, 7], 2) },
+    { kind: "single", id: 101 },
+    { kind: "keep" },
+    { kind: "quad", quad: quad([0, 1, 2, 3], 0) },
+    { kind: "keep" },
+    { kind: "single", id: 1 },
+    { kind: "quad", quad: quad([8, 9, 10, 11], 3) },
+    { kind: "keep" },
+];
+
+test("a saved wheel round-trips", () => {
+    const text = core.serializeConfig(data, mixed);
+    assert.deepEqual(core.parseConfig(data, text), mixed);
+    assert.deepEqual(JSON.parse(text).slots[0], { kind: "quad", children: [101, 103, 105, 107], shown: 105 });
+});
+
+test("a saved quad in any child order comes back in pool order with the right title", () => {
+    const text = JSON.stringify({ v: 2, slots: [{ kind: "quad", children: [107, 101, 105, 103], shown: 105 }, ...mixed.slice(1).map(() => ({ kind: "keep" }))] });
+    assert.deepEqual(core.parseConfig(data, text)[0], { kind: "quad", quad: quad([1, 3, 5, 7], 2) });
+});
+
+test("a saved wheel that cannot be used is rejected or the slot is kept as it is", () => {
+    const keeps = n => Array.from({ length: n }, () => ({ kind: "keep" }));
+    const withSlot = slot => JSON.stringify({ v: 2, slots: [slot, ...keeps(7)] });
+    assert.equal(core.parseConfig(data, "not json"), null);
+    assert.equal(core.parseConfig(data, JSON.stringify({ v: 1, slots: keeps(8) })), null);
+    assert.equal(core.parseConfig(data, JSON.stringify({ v: 2, slots: keeps(7) })), null);
+    assert.equal(core.parseConfig(data, "null"), null);
+    const keep = { kind: "keep" };
+    assert.deepEqual(core.parseConfig(data, withSlot({ kind: "quad", children: [101, 103, 105, 107], shown: 100 }))[0], keep);   // title not a child
+    assert.deepEqual(core.parseConfig(data, withSlot({ kind: "quad", children: [101, 103, 105, 999], shown: 101 }))[0], keep);   // unknown phrase
+    assert.deepEqual(core.parseConfig(data, withSlot({ kind: "quad", children: [101, 101, 105, 107], shown: 101 }))[0], keep);   // repeated
+    assert.deepEqual(core.parseConfig(data, withSlot({ kind: "single", id: 999 }))[0], keep);
+    assert.deepEqual(core.parseConfig(data, withSlot({ kind: "single", id: 2 }))[0], { kind: "single", id: 2 });
+});
+
+test("reconcileSlot decides between keeping, restoring, adopting and skipping", () => {
+    const wantedQuad = { kind: "quad", quad: quad([1, 3, 5, 7], 2) };
+    const readQuad = children => ({ kind: "quad", quad: quad(children), id: core.encodeQuad(data, quad(children)) });
+    const single = id => ({ kind: "single", id, ids: [id], ambiguous: false });
+    const recon = (wanted, read, slot = 0, fromStore = false) => core.reconcileSlot(wanted, read, slot, fromStore);
+    // a wanted quad
+    assert.equal(recon(wantedQuad, readQuad([1, 3, 5, 7])), "ok");
+    assert.equal(recon(wantedQuad, readQuad([1, 3, 5, 7]), 0, true), "ok");
+    assert.equal(recon(wantedQuad, readQuad([1, 3, 5, 8])), "adopt");                 // the player picked another set
+    assert.equal(recon(wantedQuad, readQuad([1, 3, 5, 8]), 0, true), "restore");      // the store is the truth at start
+    assert.equal(recon(wantedQuad, single(core.RESET_PHRASE_ID)), "restore");         // the game's reset value
+    assert.equal(recon(wantedQuad, single(101)), "adopt");                             // the player chose a phrase
+    assert.equal(recon(wantedQuad, single(101), 0, true), "restore");
+    assert.equal(recon(wantedQuad, { kind: "unknown", label: "?" }), "restore");
+    assert.equal(recon(wantedQuad, { kind: "empty", label: "" }, 0), "restore");
+    assert.equal(recon(wantedQuad, { kind: "nativeGroup", children: [] }), "adopt");
+    // the contextual slot is empty while contextual pings are on
+    assert.equal(recon(wantedQuad, { kind: "empty", label: "" }, core.CONTEXTUAL_SLOT), "skip");
+    // a wanted single
+    assert.equal(recon({ kind: "single", id: 101 }, single(101)), "ok");
+    assert.equal(recon({ kind: "single", id: 101 }, single(102)), "adopt");
+    assert.equal(recon({ kind: "single", id: 101 }, single(102), 0, true), "restore");
+    assert.equal(recon({ kind: "single", id: 101 }, readQuad([0, 1, 2, 3])), "adopt");
+    assert.equal(recon({ kind: "single", id: 101 }, readQuad([0, 1, 2, 3]), 0, true), "restore");
+    // a slot nobody manages
+    assert.equal(recon({ kind: "keep" }, readQuad([0, 1, 2, 3])), "adopt");
+    assert.equal(recon({ kind: "keep" }, single(5)), "adopt");
+    assert.equal(recon({ kind: "keep" }, { kind: "unknown", label: "?" }), "skip");
+    assert.equal(recon({ kind: "keep" }, { kind: "empty", label: "" }), "skip");
 });

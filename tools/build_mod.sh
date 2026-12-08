@@ -5,9 +5,10 @@
 #   --selftest   also includes tools/selftest/cw_selftest.js (in-game checks; it quits the game when done)
 #   --script F   also includes any developer script F (it runs after the mod's own scripts)
 # Needs: wine, a Wine prefix (default ~/.wine-csdk), Reduced CSDK 13, a python venv with `vpk`, and the git-ignored
-# native/ extracts: native/scripts/ping_wheel_messages.vdata, native/phrases.json,
-# native/panorama/layout/citadel_ui_radial_commswheel.xml, native/panorama/styles/citadel_ui_radial_commswheel.css
-# (see README.md). config/wheel_style.json (sub-option ring size) is applied unless NO_WHEEL_STYLE=1.
+# native/ extracts: native/scripts/ping_wheel_messages.vdata, native/panorama/layout/citadel_ui_radial_commswheel.xml,
+# native/panorama/styles/citadel_ui_radial_commswheel.css (see README.md). The phrase list is made from the vdata.
+# config/wheel_style.json (sub-option ring size) is applied unless NO_WHEEL_STYLE=1.
+# Environment: CW_POOL_CONFIG (default config/pool.json), CW_STORE_URL (the storage page the mod reads).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 EXTRA=""
@@ -18,14 +19,16 @@ CSDK="${CSDK:-$HOME/Downloads/Reduced_CSDK_13}"
 export WINEPREFIX="${WINEPREFIX:-$HOME/.wine-csdk}" WINEDEBUG=-all
 PY="${VPK_PYTHON:-/tmp/vpkenv/bin/python}"
 ADDON=cw_mod_build
-for f in native/scripts/ping_wheel_messages.vdata native/phrases.json native/panorama/layout/citadel_ui_radial_commswheel.xml config/pool.json; do
+POOL_CONFIG="${CW_POOL_CONFIG:-$ROOT/config/pool.json}"
+for f in native/scripts/ping_wheel_messages.vdata native/panorama/layout/citadel_ui_radial_commswheel.xml config/pool.json; do
   [ -f "$ROOT/$f" ] || { echo "missing $ROOT/$f" >&2; exit 1; }
 done
 CONTENT="$CSDK/content/citadel_addons/$ADDON"; GAME="$CSDK/game/citadel_addons/$ADDON"
 rm -rf "$CONTENT" "$GAME"; mkdir -p "$CONTENT/panorama/layout" "$CONTENT/panorama/scripts" "$CONTENT/scripts" "$ROOT/builds"
 
-python3 "$ROOT/tools/make_vdata.py" "$ROOT/native/scripts/ping_wheel_messages.vdata" "$CONTENT/scripts/ping_wheel_messages.vdata" "$ROOT/config/pool.json"
-python3 "$ROOT/tools/gen_mod_data.py" "$ROOT/native/phrases.json" "$ROOT/config/pool.json" "$CONTENT/panorama/scripts/cw_data.js"
+python3 "$ROOT/tools/extract_phrases.py" "$ROOT/native/scripts/ping_wheel_messages.vdata" "$CONTENT/phrases.json"
+python3 "$ROOT/tools/make_vdata.py" "$ROOT/native/scripts/ping_wheel_messages.vdata" "$CONTENT/scripts/ping_wheel_messages.vdata" "$POOL_CONFIG"
+python3 "$ROOT/tools/gen_mod_data.py" "$CONTENT/phrases.json" "$POOL_CONFIG" "$CONTENT/panorama/scripts/cw_data.js"
 STYLE_FILES=""
 if [ -f "$ROOT/config/wheel_style.json" ] && [ "${NO_WHEEL_STYLE:-0}" != 1 ]; then
   [ -f "$ROOT/native/panorama/styles/citadel_ui_radial_commswheel.css" ] || { echo "missing native/panorama/styles/citadel_ui_radial_commswheel.css" >&2; exit 1; }
@@ -34,9 +37,10 @@ if [ -f "$ROOT/config/wheel_style.json" ] && [ "${NO_WHEEL_STYLE:-0}" != 1 ]; th
     "$CONTENT/panorama/styles/citadel_ui_radial_commswheel.css"
   STYLE_FILES="panorama/styles/citadel_ui_radial_commswheel.css"
 fi
-cp "$ROOT/src/panorama/scripts/cw_core.js" "$ROOT/src/panorama/scripts/cw_chatwheel.js" "$CONTENT/panorama/scripts/"
-INCLUDES='\t\t<include src="s2r://panorama/scripts/cw_data.vjs_c" />\n\t\t<include src="s2r://panorama/scripts/cw_core.vjs_c" />\n\t\t<include src="s2r://panorama/scripts/cw_chatwheel.vjs_c" />'
-FILES="panorama/scripts/cw_data.js panorama/scripts/cw_core.js panorama/scripts/cw_chatwheel.js"
+cp "$ROOT/src/panorama/scripts/cw_core.js" "$ROOT/src/panorama/scripts/cw_store.js" "$ROOT/src/panorama/scripts/cw_chatwheel.js" "$CONTENT/panorama/scripts/"
+cp "$ROOT/src/panorama/layout/cw_escape_row.xml" "$CONTENT/panorama/layout/"
+INCLUDES='\t\t<include src="s2r://panorama/scripts/cw_data.vjs_c" />\n\t\t<include src="s2r://panorama/scripts/cw_core.vjs_c" />\n\t\t<include src="s2r://panorama/scripts/cw_store.vjs_c" />\n\t\t<include src="s2r://panorama/scripts/cw_chatwheel.vjs_c" />'
+FILES="panorama/scripts/cw_data.js panorama/scripts/cw_core.js panorama/scripts/cw_store.js panorama/scripts/cw_chatwheel.js panorama/layout/cw_escape_row.xml"
 if [ -n "$EXTRA" ]; then
   cp "$EXTRA" "$CONTENT/panorama/scripts/cw_extra.js"
   INCLUDES="$INCLUDES"'\n\t\t<include src="s2r://panorama/scripts/cw_extra.vjs_c" />'

@@ -1,0 +1,12 @@
+<root>
+	<styles>
+		<include src="s2r://panorama/styles/hud_escape_menu.vcss_c" />
+	</styles>
+	<Panel class="CWEscapeRowRoot">
+		<Panel class="SettingsRow">
+			<Button id="CWEscapeButton" class="nav_menu_item minor">
+				<Label class="menuButtonLabel" text="CHATWHEEL" />
+			</Button>
+		</Panel>
+	</Panel>
+</root>

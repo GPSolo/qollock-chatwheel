@@ -1,10 +1,13 @@
-// Chatwheel customization for QOLLOCK's settings window.
+// Chatwheel customization, in QOLLOCK's settings window or (without QOLLOCK) from a button in the game's Esc menu.
 //
 // Runs in the context of the native comms wheel layout (this mod overrides citadel_ui_radial_commswheel.xml and adds
 // nothing else to it). From there it
 //   - reads what the wheel shows (the 8 sectors and their sub-options) from RadialContentContainer,
-//   - adds a "Chatwheel" section to QOLLOCK's HUD tab, and
-//   - opens a Customize overlay that writes ping_wheel_phrase_<slot> through the console.
+//   - adds a "Chatwheel" section to QOLLOCK's HUD tab, or a Chatwheel button to the Esc menu,
+//   - opens a Customize overlay that writes ping_wheel_phrase_<slot> through the console,
+//   - keeps the wanted wheel in the storage page (cw_store.js) and writes it back whenever the game resets the
+//     slots (at start, after a map change, or when the native settings page rebuilds), and
+//   - draws the sector titles over the generated parents (the game only knows the first child's title).
 // Panorama cannot read convars, so the current assignment comes from the wheel itself (see docs/EVIDENCE.md).
 (() => {
     "use strict";
@@ -43,6 +46,9 @@
         return node;
     };
     const settingsWindow = () => safe(() => rootPanel().FindChildTraverse("SettingsWindow"), null);
+    const escapeMenu = () => safe(() => rootPanel().FindChildTraverse("EscapeMenu"), null);
+    const qollockPresent = () => !!settingsWindow();
+    const wheelOpen = () => safe(() => $.GetContextPanel().hittest, false) === true;
 
     // ---- phrase labels ------------------------------------------------------------------------------------------
     let labelIndex = null;
@@ -63,6 +69,24 @@
     let scanning = false;
     const listeners = [];
     const changed = () => { for (const fn of listeners) safe(fn); };
+
+    // ---- the wanted wheel ---------------------------------------------------------------------------------------
+    // managed[i] is what the player wants in slot i: { kind: "quad", quad } | { kind: "single", id } | { kind: "keep" },
+    // or null until it is known. It is kept in the storage page and written back to the game when the game resets it.
+    let managed = null;
+    let dirty = false;            // managed has changes the storage page does not have yet
+    let healEnabled = true;
+    let seedOnRead = false;       // take managed from the first wheel read (the store had nothing)
+    let persistToken = 0;
+
+    // An ambiguous single (several phrases share its text) is not managed: its real id is unknown.
+    const modelOf = model => {
+        if (model.kind === "quad") return { kind: "quad", quad: { children: model.quad.children.slice(), featured: model.quad.featured } };
+        if (model.kind === "single" && !model.ambiguous) return { kind: "single", id: model.id };
+        return { kind: "keep" };
+    };
+    const idOf = model => model.kind === "quad" ? CORE.encodeQuad(DATA, model.quad) : model.id;
+    const sameModel = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
     function wheelEntries() {
         const container = safe(() => $.GetContextPanel().FindChildTraverse("RadialContentContainer"), null);
@@ -91,8 +115,48 @@
         groups.forEach((group, slot) => { slots[slot] = CORE.classifySlot(DATA, index(), group, slot); });
         wheelRead = true;
         log("wheel read: " + slots.map((s, i) => i + "=" + s.kind + (s.id !== undefined ? ":" + s.id : "")).join(" "));
+        if (managed) heal(false);
+        if (seedOnRead || (!managed && CW_STORE.state() === "unavailable")) {
+            managed = slots.map(modelOf);
+            if (seedOnRead) { seedOnRead = false; persist(); }
+        }
         changed();
         return true;
+    }
+
+    // Compare the slots just read with the wanted wheel: undo a reset, or take over a change the player made.
+    // fromStore: the wanted wheel was just loaded from the storage page, so the game's values are the stale side.
+    function heal(fromStore) {
+        if (!healEnabled || !managed) return;
+        let restored = 0;
+        let adopted = false;
+        for (let slot = 0; slot < SLOTS; slot++) {
+            const wanted = managed[slot];
+            const action = CORE.reconcileSlot(wanted, slots[slot], slot, fromStore);
+            if (action === "ok" && wanted.kind === "quad") {
+                slots[slot].quad = { children: slots[slot].quad.children.slice(), featured: wanted.quad.featured };
+                slots[slot].label = poolLabel(CORE.featuredPosition(wanted.quad));
+            } else if (action === "restore") {
+                writeConvar(slot, idOf(wanted));
+                slots[slot] = slotFromModel(wanted);
+                restored++;
+                log("restored slot " + (slot + 1) + " after a reset");
+            } else if (action === "adopt") {
+                const next = modelOf(slots[slot]);
+                if (!sameModel(next, wanted)) { managed[slot] = next; adopted = true; }
+            }
+        }
+        if (restored > 0) scheduleSave();
+        if (adopted) persist();
+    }
+
+    function slotFromModel(model) {
+        if (model.kind === "quad") {
+            const id = CORE.encodeQuad(DATA, model.quad);
+            return { kind: "quad", label: poolLabel(CORE.featuredPosition(model.quad)), quad: { children: model.quad.children.slice(), featured: model.quad.featured }, id };
+        }
+        const phrase = phraseById.get(model.id);
+        return { kind: "single", label: localize(phrase.label), id: model.id, ids: [model.id], ambiguous: false };
     }
 
     // Opens the wheel for a moment so its content can be read, then closes it. Closing sends the phrase of the
@@ -128,12 +192,37 @@
         });
     }
 
-    function write(slot, id) {
+    function writeConvar(slot, id, quiet) {
         const command = "ping_wheel_phrase_" + slot + " " + id;
         dispatch(command);
-        log("sent: " + command);
+        if (!quiet) log("sent: " + command);
+        return command;
+    }
+
+    function write(slot, id) {
+        const command = writeConvar(slot, id);
         scheduleSave();
         return command;
+    }
+
+    // Save the wanted wheel in the storage page; kept for later when the page is not ready.
+    function persist() {
+        if (!managed) return;
+        if (CW_STORE.state() !== "ready") { dirty = true; return; }
+        const token = ++persistToken;
+        CW_STORE.set("config", CORE.serializeConfig(DATA, managed)).then(() => {
+            if (token === persistToken) dirty = false;
+            log("config saved to store");
+        }, error => {
+            dirty = true;
+            log("config not saved: " + (error && error.message || error));
+        });
+    }
+
+    function remember(slot) {
+        if (!managed) managed = slots.map(modelOf);
+        managed[slot] = modelOf(slots[slot]);
+        persist();
     }
 
     function setSingle(slot, id) {
@@ -141,14 +230,18 @@
         if (!phrase) return null;
         const command = write(slot, id);
         slots[slot] = { kind: "single", label: localize(phrase.label), id, ids: [id], ambiguous: false };
+        remember(slot);
         return command;
     }
 
     function setQuad(slot, quad) {
         const id = CORE.encodeQuad(DATA, quad);
         if (id === null) return null;
-        const command = write(slot, id);
+        // A different title on the same four options changes nothing in the game: only the saved wheel.
+        const titleOnly = slots[slot].kind === "quad" && slots[slot].id === id;
+        const command = titleOnly ? "title changed (saved)" : write(slot, id);
         slots[slot] = { kind: "quad", label: poolLabel(CORE.featuredPosition(quad)), quad: { children: quad.children.slice(), featured: quad.featured }, id };
+        remember(slot);
         return command;
     }
 
@@ -161,6 +254,112 @@
         if (model.kind === "nativeGroup") return { title: model.label, sub: model.children.join(" · ") };
         if (model.kind === "empty") return { title: slot === CORE.CONTEXTUAL_SLOT ? "Contextual" : "Empty", sub: "" };
         return { title: model.label || (wheelRead ? "?" : "Not read yet"), sub: "" };
+    }
+
+    // ---- storage page --------------------------------------------------------------------------------------------
+    function applyStored(parsed) {
+        if (!parsed) {
+            if (wheelRead) { managed = slots.map(modelOf); persist(); } else seedOnRead = true;
+            return;
+        }
+        managed = parsed;
+        log("config loaded from store");
+        if (!healEnabled) return;
+        if (!wheelRead) {
+            managed.forEach((model, slot) => {
+                if (model.kind === "keep") return;
+                writeConvar(slot, idOf(model));
+                slots[slot] = slotFromModel(model);
+            });
+            changed();
+        } else {
+            heal(true);
+        }
+        scheduleSave();
+    }
+
+    function onStoreReady() {
+        if (dirty && managed) { persist(); return; }
+        CW_STORE.get("config").then(text => applyStored(text === null ? null : CORE.parseConfig(DATA, text)), error => log("config not loaded: " + (error && error.message || error)));
+    }
+
+    // Write every wanted four-option slot back, without waiting for the wheel to be opened.
+    function healQuads(save) {
+        if (!managed) return 0;
+        let written = 0;
+        managed.forEach((model, slot) => {
+            if (model.kind !== "quad") return;
+            writeConvar(slot, idOf(model), true);
+            written++;
+        });
+        if (save && written > 0) scheduleSave();
+        return written;
+    }
+
+    const HEAL_INTERVAL = 30;
+    const AREA_CLASSES = ["InHideout", "connectedToHideout", "GameStatePostGame", "inPostGame"];
+    let lastHeal = Date.now();
+    let lastArea = null;
+    function areaKey() {
+        const root = rootPanel();
+        const hud = safe(() => root.FindChildTraverse("Hud"), null);
+        return [root, hud].map(panel => AREA_CLASSES.map(cls => (panel && has(panel, cls)) ? "1" : "0").join("")).join("/");
+    }
+
+    function healTick() {
+        const area = areaKey();
+        if (lastArea !== null && area !== lastArea) {
+            log("area changed (" + lastArea + " -> " + area + ")");
+            // the game resets the slots a moment after a map change
+            $.Schedule(3, () => healQuads(true));
+            $.Schedule(15, () => healQuads(true));
+        }
+        lastArea = area;
+        if (Date.now() - lastHeal >= HEAL_INTERVAL * 1000) {
+            lastHeal = Date.now();
+            if (!scanning && !wheelOpen() && healEnabled && managed) healQuads(false);
+        }
+    }
+
+    // ---- sector titles -------------------------------------------------------------------------------------------
+    // The generated parent of a four-option sector carries its first child's title, icon and hover text. While the
+    // wheel is open, draw the chosen child's instead.
+    let drawnCount = -1;
+    function frame() {
+        $.Schedule(0, frame);
+        if (!wheelOpen()) { drawnCount = -1; return; }
+        const container = safe(() => $.GetContextPanel().FindChildTraverse("RadialContentContainer"), null);
+        if (!container) return;
+        const count = safe(() => container.GetChildCount(), 0);
+        const firstFrame = count !== drawnCount;
+        drawnCount = count;
+        const hoverLabel = safe(() => $.GetContextPanel().FindChildTraverse("HoverLabelText"), null);
+        let slot = -1;
+        for (let i = 0; i < count && i < 80; i++) {
+            const head = container.GetChild(i);
+            if (!has(head, "radialDepth0")) continue;
+            slot++;
+            const model = slots[slot];
+            if (!model || model.kind !== "quad" || model.quad.featured === 0) continue;
+            const phrase = DATA.pool[CORE.featuredPosition(model.quad)];
+            const title = localize(phrase.label);
+            const description = safe(() => head.FindChildTraverse("PingDescription"), null);
+            if (description && description.text !== title) {
+                safe(() => head.SetDialogVariable("ping_description", title));
+                description.text = title;
+            }
+            if (firstFrame) {
+                const icon = safe(() => head.FindChildTraverse("PingIcon"), null);
+                if (icon) {
+                    if (phrase.icon) { safe(() => icon.SetImage(phrase.icon)); style(icon, { visibility: "visible" }); }
+                    else style(icon, { visibility: "collapse" });
+                }
+            }
+            if (hoverLabel && has(head, "SegmentHover")) {
+                const message = localize(phrase.msg);
+                if (hoverLabel.text !== message) hoverLabel.text = message;
+            }
+        }
     }
 
     // ---- Customize overlay --------------------------------------------------------------------------------------
@@ -198,6 +397,12 @@
 
     function currentMode(slot) { return slots[slot].kind === "quad" ? "quad" : "single"; }
 
+    const STORE_LINES = {
+        ready: "Your wheel is saved in the storage page and restored after the game resets it.",
+        loading: "Connecting to the storage page…",
+        unavailable: "Storage page unreachable: changes are kept until the game closes; a reset at game start can still undo them.",
+    };
+
     function renderStatus() {
         if (!ui.status) return;
         const model = slots[ui.slot];
@@ -209,6 +414,7 @@
         else parts.push(wheelRead ? "holds a phrase this mod does not know" : "has not been read yet. Use Read wheel");
         let text = parts.join(" ") + ".";
         if (lastCommand) text += "\nLast sent: " + lastCommand + " (shown the next time the wheel opens)";
+        text += "\n" + STORE_LINES[CW_STORE.state()];
         ui.status.text = text;
     }
 
@@ -315,12 +521,14 @@
     }
 
     function openOverlay() {
-        const host = settingsWindow();
-        if (!host) { log("settings window not found; cannot open the overlay"); return null; }
+        const host = settingsWindow() || escapeMenu();
+        if (!host) { log("settings window and escape menu not found; cannot open the overlay"); return null; }
+        const inEscapeMenu = !settingsWindow();
         closeOverlay();
         const overlay = make("Panel", host, OVERLAY_ID, [], { width: "100%", height: "100%", backgroundColor: "#000000d0", position: "0px 0px 0px", zIndex: "100" });
         overlay.SetPanelEvent("onactivate", closeOverlay);
-        const modal = make("Panel", overlay, "", [], { width: "100%", height: "100%", backgroundColor: "#141414", padding: "16px", flowChildren: "right" });
+        const modalSize = inEscapeMenu ? { width: "832px", height: "714px", horizontalAlign: "center", verticalAlign: "center" } : { width: "100%", height: "100%" };
+        const modal = make("Panel", overlay, "", [], Object.assign({ backgroundColor: "#141414", padding: "16px", flowChildren: "right" }, modalSize));
         modal.SetPanelEvent("onactivate", () => {});
 
         ui.modal = modal;
@@ -348,6 +556,9 @@
         ui.header = make("Label", right, "", [], { color: "white", fontSize: "20px", marginBottom: "12px" });
         ui.fields = make("Panel", right, "", [], { width: "100%", flowChildren: "down" });
         ui.status = make("Label", right, "", [], { color: "#b9b9b9", fontSize: "12px", marginTop: "10px", width: "100%", whiteSpace: "normal" });
+        const contextual = make("Panel", right, "", [], { flowChildren: "right", marginTop: "12px", width: "100%" });
+        make("Label", contextual, "", [], { color: "white", fontSize: "14px", width: "260px", verticalAlign: "center" }).text = "Contextual slot (slot 5)";
+        safe(() => $.CreatePanelWithProperties("CitadelSettingsToggle", contextual, "CWOverlayContextualToggle", { convar: "citadel_use_contextual_ping_wheel_option" }), null);
         const footer = make("Panel", right, "", [], { flowChildren: "right", marginTop: "16px" });
         const read = makeButton(footer, "Read wheel", () => { read.label.text = "Reading..."; scanWheel(() => { read.label.text = "Read wheel"; }); });
         makeButton(footer, "Close", closeOverlay);
@@ -444,6 +655,21 @@
         log("section injected into " + sig.id + " moved=" + moved);
     }
 
+    // ---- Esc menu entry (without QOLLOCK) -------------------------------------------------------------------------
+    function injectEscapeRow() {
+        const menu = escapeMenu();
+        const subOptions = menu ? safe(() => menu.FindChildTraverse("SubOptions"), null) : null;
+        if (!subOptions || safe(() => subOptions.FindChild("CWEscapeRow"), null)) return;
+        const host = $.CreatePanel("Panel", subOptions, "CWEscapeRow");
+        host.BLoadLayout("file://{resources}/layout/cw_escape_row.xml", false, false);
+        const button = safe(() => host.FindChildTraverse("CWEscapeButton"), null);
+        if (!button) { log("esc menu layout has no CWEscapeButton"); return; }
+        button.SetPanelEvent("onactivate", openOverlay);
+        const settings = safe(() => subOptions.FindChildTraverse("settings"), null);
+        if (settings) safe(() => subOptions.MoveChildBefore(host, settings.GetParent()));
+        log("esc menu entry added");
+    }
+
     // ---- main loop ----------------------------------------------------------------------------------------------
     const loadedAt = Date.now();
     let autoScanTries = 0;
@@ -456,14 +682,24 @@
             nextAutoScan = Date.now() + 5000;
             scanWheel();
         }
-        const win = settingsWindow();
-        const list = win ? safe(() => win.FindChildTraverse("SettingsList"), null) : null;
-        const found = list ? findChatSection(list) : null;
-        if (found) injectSection(found);
+        healTick();
+        if (qollockPresent()) {
+            const win = settingsWindow();
+            const list = win ? safe(() => win.FindChildTraverse("SettingsList"), null) : null;
+            const found = list ? findChatSection(list) : null;
+            if (found) injectSection(found);
+        } else {
+            safe(injectEscapeRow);
+        }
         $.Schedule(POLL, tick);
     }
 
-    globalThis.CW_API = { ui, isScanning: () => scanning, rects, openOverlay, closeOverlay, selectSlot, scanWheel, readWheel, slots, setSingle, setQuad };
+    globalThis.CW_API = { ui, isScanning: () => scanning, rects, openOverlay, closeOverlay, selectSlot, scanWheel, readWheel, slots, setSingle, setQuad,
+        storeState: () => CW_STORE.state(), managed: () => managed, setHealEnabled: on => { healEnabled = !!on; }, healNow: () => healQuads(true) };
     log("loaded: pool of " + DATA.pool.length + ", base " + DATA.base);
+    CW_STORE.onState(changed);
+    CW_STORE.onReady(onStoreReady);
+    CW_STORE.start();
+    frame();
     tick();
 })();

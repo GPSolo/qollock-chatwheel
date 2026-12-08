@@ -46,14 +46,24 @@ Details: [docs/DESIGN.md](docs/DESIGN.md).
 `python3 tools/list_phrases.py native/phrases.json <english localization txt> native/PHRASES.md` writes a table of
 every wheel phrase with its ID, English text and whether it can be a pool phrase (the 9 lane/objective groups
 cannot; two phrases with the same text cannot both be used). Put the IDs in `config/pool.json` in the order you
-want them clockwise. Keep the order of phrases already in use and add new ones at the end.
+want them left to right. Keep the order of phrases already in use and add new ones at the end. Memory use grows
+quickly with the pool size: see `docs/memory-by-phrase-count.png` (`python3 tools/measure/plot_memory.py`) and the
+table in `docs/EVIDENCE.md`; about 32 phrases cost +0.5 GB, and the estimate reaches 8 GB at about 58.
 
 ## Build
 
-Needs Wine, Reduced CSDK 13 (`resourcecompiler.exe`), a Python venv with the `vpk` package, and these git-ignored
-extracts from your own game install (Source2Viewer-CLI) under `native/`:
-`scripts/ping_wheel_messages.vdata`, `phrases.json` (the wheel-bindable phrases: `id`, `name`, `label`, `wheel`),
-`panorama/layout/citadel_ui_radial_commswheel.xml`.
+Needs Wine (or Windows with the script adapted), Reduced CSDK 13 (`resourcecompiler.exe`), a Python venv with the
+`vpk` package, and Source2Viewer-CLI. Extract the three files the build starts from, from your own game install, into
+the git-ignored `native/` folder, then make the phrase list:
+
+```
+Source2Viewer-CLI -i "<Deadlock>/game/citadel/pak01_dir.vpk" -o native -d -q \
+  -f "scripts/ping_wheel_messages.vdata_c,panorama/layout/citadel_ui_radial_commswheel.vxml_c,panorama/styles/citadel_ui_radial_commswheel.vcss_c"
+python3 tools/extract_phrases.py native/scripts/ping_wheel_messages.vdata native/phrases.json
+```
+
+(The English texts that `list_phrases.py` and `pool_candidates.py` use are the loose file
+`<Deadlock>/game/citadel/resource/localization/citadel_main/citadel_main_english.txt`.)
 
 ```
 tools/build_mod.sh                 # builds builds/qollock_chatwheel.vpk
@@ -64,11 +74,27 @@ tools/backup_wheel.sh              # back up the wheel slots from the game's set
 ```
 
 Install by copying the VPK into `game/citadel/addons/` as `pakNN_dir.vpk` with an unused number. Nothing here
-installs or launches the game. QOLLOCK must be installed (the layout includes its `ql_settings` stylesheet).
-This mod and QOLLOCK both ship their own layouts; they do not override the same file.
+installs or launches the game. QOLLOCK is optional: with it, the Customize button is in its HUD tab; without it, a
+CHATWHEEL button appears in the game's Esc menu (`src/panorama/layout/cw_escape_row.xml`). This mod and QOLLOCK both
+ship their own layouts; they do not override the same file.
+
+## Storage page
+
+The wanted wheel is kept in a small page, `docs/store.html`, served by GitHub Pages at
+`https://gpsolo.github.io/qollock-chatwheel/store.html` (override with `CW_STORE_URL` when building). The mod loads it
+in a hidden browser panel (`src/panorama/scripts/cw_store.js`) and writes the wheel back to the game whenever the game
+resets it: at start, after a map change, and every 30 s. Without internet the mod still works for the session.
+`tools/selftest/run_ingame.sh SCRIPT.js TAG MARKER` builds, installs, runs the game with a script and prints its
+log (the scripts are in `tools/selftest/`).
+
+## Credits
+
+Storage through a hidden browser panel and a page's local storage follows the technique of QOLLOCK by Predi_i,
+Hanturaya and BubbleGumXD (Apache-2.0); this implementation is written separately. List the same three names in the
+GameBanana credits.
 
 The in-game self test (`tools/selftest/cw_selftest.js`) selects QOLLOCK's HUD tab, opens the escape menu and the
-overlay, checks layout geometry, writes and reads back a triple and a single phrase, clicks the controls by
+overlay, checks layout geometry, writes and reads back a four-option sector and a single phrase, clicks the controls by
 script, then puts both slots back as it found them, saves the config and quits the game. Start the game with `-condebug` and read the
 `[CW-SELFTEST]` lines in `game/citadel/console.log`. Use it only on a game you are willing to have restarted.
 
@@ -76,5 +102,5 @@ script, then puts both slots back as it found them, saves the config and quits t
 
 - Do not copy game files, extracted layouts, captures, or third-party mod files into this repo. `captures/`,
   `native/` and `builds/` are git-ignored.
-- No push, no PR, no remote until the maintainer sets one.
+- The maintainer publishes from `GPSolo/qollock-chatwheel` (GitHub Pages serves `docs/`).
 - No license is chosen yet. QOLLOCK is Apache-2.0; the choice is the maintainer's.

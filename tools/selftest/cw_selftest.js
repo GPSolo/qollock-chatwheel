@@ -38,6 +38,19 @@
     function run() {
         const api = globalThis.CW_API;
         if (api.isScanning()) { at(0.5, run); return; }
+        waitStore(api);
+    }
+
+    // Wait (real time: Panorama timers run fast while the game loads) up to 150 s for the wheel to be readable, which
+    // it is only once the game is in the hideout, and for the storage page (20 s after that), then start the test.
+    const startedWaiting = Date.now();
+    let wheelSince = 0;
+    function waitStore(api) {
+        const known = api.slots.some(s => s.kind !== "unknown");
+        if (known && !wheelSince) wheelSince = Date.now();
+        const storeWait = wheelSince && Date.now() - wheelSince < 20000 && api.storeState() !== "ready";
+        if ((!known && Date.now() - startedWaiting < 150000) || storeWait) { at(0.5, () => waitStore(api)); return; }
+        check("store ready", api.storeState() === "ready", api.storeState());
         api.scanWheel(ok => { check("wheel read at start", ok); body(api); });
     }
 
@@ -63,23 +76,63 @@
 
     function body(api) {
         const win = root().FindChildTraverse("SettingsWindow");
+        const qollock = !!(win && root().FindChildTraverse("CWCustomizeButton"));
         const found = api.slots.map(s => ({ kind: s.kind, id: s.id, quad: s.quad }));
         // put a slot back as found: a single phrase or one of this mod's four-option sectors (anything else is left alone)
         const restore = slot => { const f = found[slot]; if (f.kind === "single") api.setSingle(slot, f.id); else if (f.kind === "quad") api.setQuad(slot, f.quad); };
         log("start: slots=" + found.map(s => s.kind + (s.id !== undefined ? ":" + s.id : "")).join(" "));
         check("the wheel was read at start", api.slots.every(s => s.kind !== "unknown"), JSON.stringify(found));
         const readBack = (label, test) => api.scanWheel(ok => check(label, ok && test(api.slots), JSON.stringify(api.slots.slice(0, 2))));
+        const quadRead = (s, q) => s.kind === "quad" && s.id === quadId(q) && s.quad.featured === q.featured;
+        let slot1 = null;
         sequence([
-            () => { $.DispatchEvent("CitadelToggleEscapeMenu"); win.AddClass("Visible"); return 1.5; },
             () => {
-                for (const id of ["CWChatwheelSection", "CWCustomizeButton", "CWContextualToggle"]) log("section " + id + " box=" + box(root().FindChildTraverse(id)));
-                activate(root().FindChildTraverse("CWCustomizeButton"));
-                check("the Customize button opens the overlay", !!root().FindChildTraverse("CWChatwheelOverlay"));
+                $.DispatchEvent("CitadelToggleEscapeMenu");
+                if (qollock) win.AddClass("Visible");
+                return 1.5;
+            },
+            () => {
+                if (qollock) {
+                    for (const id of ["CWChatwheelSection", "CWCustomizeButton", "CWContextualToggle"]) log("section " + id + " box=" + box(root().FindChildTraverse(id)));
+                    activate(root().FindChildTraverse("CWCustomizeButton"));
+                } else {
+                    const button = root().FindChildTraverse("CWEscapeButton");
+                    if (button) activate(button); else check("the Esc menu button exists", false);
+                }
+                check("the settings entry opens the overlay", !!root().FindChildTraverse("CWChatwheelOverlay"));
                 return 1.5;
             },
             () => checkGeometry("slot 1 as read", api),
             // slot 1 (index 0): write a quad, read it back through the wheel
-            () => { api.setQuad(0, TEST_QUAD); readBack("quad written then read back", s => s[0].kind === "quad" && s[0].id === quadId(TEST_QUAD)); return 1.5; },
+            () => { api.setQuad(0, TEST_QUAD); readBack("quad written then read back", s => quadRead(s[0], TEST_QUAD)); return 1.5; },
+            // the sector shows the chosen title (drawn by script)
+            () => { dispatch("+chatwheel"); return 1; },
+            () => {
+                const container = root().FindChildTraverse("RadialContentContainer");
+                const heads = [];
+                if (container) for (let i = 0; i < container.GetChildCount(); i++) { const c = container.GetChild(i); if (c && c.BHasClass("radialDepth0")) heads.push(c); }
+                const label = heads[0] && heads[0].FindChildTraverse("PingDescription");
+                const expected = $.Localize(globalThis.CW_DATA.pool[TEST_QUAD.children[TEST_QUAD.featured]].label);
+                check("the sector shows the chosen title", !!label && label.text === expected, JSON.stringify({ text: label ? label.text : null, expected }));
+                dispatch("-chatwheel");
+                return 1;
+            },
+            () => {
+                const store = globalThis.CW_STORE;
+                store.get("config").then(text => {
+                    const model = globalThis.CW_CORE.parseConfig(globalThis.CW_DATA, text);
+                    const s = model && model[0];
+                    check("store holds slot 1", !!s && s.kind === "quad" && same(s.quad, TEST_QUAD), JSON.stringify(s));
+                }, error => check("store holds slot 1", false, String(error)));
+                return 1;
+            },
+            // a reset written behind the mod's back is undone by the next read
+            () => {
+                dispatch("ping_wheel_phrase_0 1");
+                api.scanWheel(ok => check("a reset is undone on the next read", ok && quadRead(api.slots[0], TEST_QUAD), JSON.stringify(api.slots[0])));
+                return 2;
+            },
+            () => { api.scanWheel(ok => check("a second read finds the quad on the wheel", ok && quadRead(api.slots[0], TEST_QUAD), JSON.stringify(api.slots[0]))); return 1.5; },
             () => { api.selectSlot(0); return 1.0; },
             () => checkGeometry("slot 1 as a quad", api),
             () => { api.selectSlot(4); return 1.0; },
@@ -91,7 +144,8 @@
             () => {
                 const model = api.slots[1];
                 check("Four options turns slot 2 into a quad", model.kind === "quad", JSON.stringify(model));
-                readBack("slot 2 quad read back", s => s[1].kind === "quad" && s[1].id === api.slots[1].id);
+                slot1 = copy(model.quad);
+                readBack("slot 2 quad read back", s => s[1].kind === "quad" && quadRead(s[1], slot1));
                 return 1.5;
             },
             () => { checkGeometry("slot 2 as a quad", api); before = copy(api.slots[1].quad); pick(3, 10); return 0.8; },
@@ -123,7 +177,8 @@
             () => {
                 const expected = before.children.map((c, i) => i === before.featured ? 11 : c).sort((x, y) => x - y);
                 check("replacing the shown option shows the new phrase", same(api.slots[1].quad, { children: expected, featured: expected.indexOf(11) }), JSON.stringify({ before, now: api.slots[1].quad }));
-                readBack("slot 2 read back after the edits", s => s[1].kind === "quad" && s[1].id === api.slots[1].id);
+                slot1 = copy(api.slots[1].quad);
+                readBack("slot 2 read back after the edits", s => quadRead(s[1], slot1));
                 return 1.5;
             },
             () => { activate(api.ui.modeButtons.single); return 0.8; },
@@ -131,13 +186,19 @@
                 check("Single phrase turns slot 2 back into the phrase the sector showed", api.slots[1].kind === "single" && api.slots[1].id === phraseAt(11), JSON.stringify(api.slots[1]));
                 return 0.5;
             },
-            // put both slots back as they were found, then save the config and quit cleanly
+            // put both slots back as they were found (this updates the store), then save the config and quit cleanly
             () => {
                 restore(1); restore(0);
                 readBack("slots restored", s => s[0].id === found[0].id && s[1].id === found[1].id);
                 return 1.5;
             },
-            () => { api.closeOverlay(); win.RemoveClass("Visible"); $.DispatchEvent("CitadelToggleEscapeMenu"); log("done"); return 1; },
+            () => {
+                api.closeOverlay();
+                if (qollock) win.RemoveClass("Visible");
+                $.DispatchEvent("CitadelToggleEscapeMenu");
+                log("done");
+                return 1;
+            },
             // saving: a change must reach the settings file without a clean exit (the page saves 1.5 s after a change)
             () => { api.setQuad(0, TEST_QUAD); log("SAVE-TEST changed slot 1 to " + quadId(TEST_QUAD)); return 5; },
             () => { log("SAVE-CHECK-A"); return 6; },
@@ -150,9 +211,10 @@
     function tick() {
         const api = globalThis.CW_API;
         const win = safe(() => root().FindChildTraverse("SettingsWindow"), null);
-        if (!started && api && win) {
-            if (root().FindChildTraverse("CWCustomizeButton")) { started = true; at(4.0, run); return; }
-            if (tabTries < 8 && Date.now() - loadedAt > 4000 + tabTries * 2500) {
+        if (!started && api) {
+            if (root().FindChildTraverse("CWCustomizeButton") && win) { started = true; at(4.0, run); return; }
+            if (!win && root().FindChildTraverse("CWEscapeButton")) { started = true; at(4.0, run); return; }
+            if (win && tabTries < 8 && Date.now() - loadedAt > 4000 + tabTries * 2500) {
                 tabTries++;
                 const tab = safe(() => win.FindChildTraverse("TabButton_HUD"), null);
                 log("selecting the HUD tab, try " + tabTries + (tab ? "" : " (tab missing)"));

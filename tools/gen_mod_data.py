@@ -1,10 +1,15 @@
 """Write cw_data.js (the pool and phrase list the settings page shows) from native/phrases.json and the pool config.
 
 usage: gen_mod_data.py NATIVE_PHRASES.json POOL_CONFIG.json OUT.js
+Pool entries also carry the hover message and icon the script draws on a sector. The storage page URL is
+$CW_STORE_URL, default DEFAULT_STORE_URL.
 The output is derived from game data, so it is written into the build directory, never into the repository.
 """
 import json
+import os
 import sys
+
+DEFAULT_STORE_URL = "https://gpsolo.github.io/qollock-chatwheel/store.html"
 
 
 def build(phrases, config):
@@ -19,12 +24,13 @@ def build(phrases, config):
     if len(set(pool["phrases"])) != len(pool["phrases"]):
         raise SystemExit("pool lists a phrase twice")
     entry = lambda p: {"id": p["id"], "label": p["label"], "name": p["name"]}
+    pool_entry = lambda p: {**entry(p), "msg": p.get("msg"), "icon": p.get("icon")}
     bindable = sorted((p for p in phrases if p["wheel"]), key=lambda p: p["name"].lower())
     capacity = pool.get("capacity", 72)
     if len(pool["phrases"]) > capacity:
         raise SystemExit("capacity is smaller than the pool")
-    return {"base": pool["base"], "capacity": capacity, "pool": [entry(by_id[i]) for i in pool["phrases"]],
-            "phrases": [entry(p) for p in bindable]}
+    return {"base": pool["base"], "capacity": capacity, "storeUrl": os.environ.get("CW_STORE_URL", DEFAULT_STORE_URL),
+            "pool": [pool_entry(by_id[i]) for i in pool["phrases"]], "phrases": [entry(p) for p in bindable]}
 
 
 def main(phrases_path, config_path, out_path):

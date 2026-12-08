@@ -1,0 +1,54 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CW_LOADING</title>
+<!--
+  Storage page of the Chatwheel mod for Deadlock (https://github.com/GPSolo/qollock-chatwheel).
+  The mod loads this page in a hidden browser panel and talks to it through the URL fragment; the page answers through
+  its title. It keeps the values in this browser's local storage and sends them nowhere else.
+  Storage through a hidden browser panel and a page's local storage follows the technique of QOLLOCK by Predi_i,
+  Hanturaya and BubbleGumXD (Apache-2.0); this implementation is written separately.
+-->
+</head>
+<body>
+<script>
+"use strict";
+var PREFIX = "cw:";
+
+function reply(id, ok, value) {
+  document.title = "CW_RES:" + JSON.stringify({ id: id, ok: ok, value: value });
+}
+
+function handle() {
+  var message;
+  try {
+    var raw = decodeURIComponent(location.hash.slice(1));
+    if (raw === "") return;
+    message = JSON.parse(raw);
+  } catch (error) {
+    document.title = "CW_ERR:bad message";
+    return;
+  }
+  try {
+    if (message.op === "get") reply(message.id, true, localStorage.getItem(PREFIX + message.key));
+    else if (message.op === "set") {
+      localStorage.setItem(PREFIX + message.key, String(message.value));
+      reply(message.id, true, null);
+    } else reply(message.id, false, "unknown op");
+  } catch (error) {
+    reply(message.id, false, String(error && error.message || error));
+  }
+}
+
+try {
+  localStorage.setItem(PREFIX + "probe", "1");
+  document.title = "CW_READY";
+} catch (error) {
+  document.title = "CW_ERR:no storage";
+}
+window.addEventListener("hashchange", handle);
+handle();
+</script>
+</body>
+</html>

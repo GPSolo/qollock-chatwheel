@@ -1,14 +1,16 @@
 // Pure logic for the chatwheel settings. No Panorama calls: the same file runs in the game and in the Node tests.
 //
 // Vocabulary
-//   data      CW_DATA: { base, capacity, pool: [{id, label, name}], phrases: [{id, label, name}] }
+//   data      CW_DATA: { base, capacity, storeUrl, pool: [{id, label, name, msg, icon}], phrases: [{id, label, name}] }
 //   quad      { children: [a, b, c, d], featured }: four different pool positions in pool order, which are the four
-//             sub-options of a sector (clockwise), and the index (0..3) of the one whose label the sector shows.
+//             sub-options of a sector (left to right), and the index (0..3) of the one whose label the sector shows.
 //             Every sub-option is a real phrase with the game's own id, so it is sent to other players. The sector
 //             itself is a generated entry that only the local game knows: it is a title, not something to send.
-//   parent id base + featured * C(capacity, 4) + a + C(b, 2) + C(c, 3) + C(d, 4), the id written to
-//             ping_wheel_phrase_<slot>. It does not depend on the pool size, so a pool that only grows at the end
-//             keeps every saved id meaning the same.
+//             The generated entry carries the first child's label; the script draws any other title over it, so the
+//             game only ever holds `featured: 0` and the chosen title is kept in the saved config.
+//   parent id base + a + C(b, 2) + C(c, 3) + C(d, 4), the id written to ping_wheel_phrase_<slot>. It does not
+//             depend on the pool size, so a pool that only grows at the end keeps every saved id meaning the same.
+//   config    the 8 sectors as the player wants them, kept outside the game: see serializeConfig.
 (function (global) {
     "use strict";
 
@@ -37,17 +39,16 @@
         return true;
     }
 
+    // The id of the generated parent for the four children; `featured` only selects the title the script draws.
     function encodeQuad(data, quad) {
         if (!isValidQuad(data, quad)) return null;
-        return data.base + quad.featured * choose(data.capacity, OPTIONS) + rank(quad.children);
+        return data.base + rank(quad.children);
     }
 
+    // The quad a generated parent id stands for, as the game holds it (title: the first child).
     function decodeQuad(data, id) {
-        const span = choose(data.capacity, OPTIONS);
         let offset = id - data.base;
-        if (!Number.isInteger(offset) || offset < 0 || offset >= OPTIONS * span) return null;
-        const featured = Math.floor(offset / span);
-        offset -= featured * span;
+        if (!Number.isInteger(offset) || offset < 0 || offset >= choose(data.capacity, OPTIONS)) return null;
         const children = [0, 0, 0, 0];
         for (let k = OPTIONS; k >= 2; k--) {
             let top = data.capacity - 1;
@@ -56,7 +57,7 @@
             offset -= choose(top, k);
         }
         children[0] = offset;
-        const quad = { children, featured };
+        const quad = { children, featured: 0 };
         return isValidQuad(data, quad) ? quad : null;
     }
 
@@ -123,7 +124,8 @@
     }
 
     // What one sector currently holds, from the labels the wheel shows for it.
-    //   quad        four pool phrases in pool order and the one the sector shows, as this mod builds them: { quad, id }
+    //   quad        four pool phrases in pool order, as this mod builds them: { quad, id }. The sector label is not
+    //               used: the game shows the first child's label and the script may draw another over it.
     //   single      one phrase: { id, ids (every phrase with that label), ambiguous }
     //   nativeGroup a parent this mod did not make (the game's own lane groups): { children }
     //   empty       no label (the contextual slot while it is on)
@@ -136,8 +138,7 @@
                 const found = index.poolByLabel.get(text);
                 return found && found.length === 1 ? found[0] : -1;
             });
-            const featured = listed.indexOf(label);
-            const quad = { children: positions, featured };
+            const quad = { children: positions, featured: 0 };
             const id = listed.length === OPTIONS ? encodeQuad(data, quad) : null;
             if (id !== null) return { kind: "quad", label, quad, id };
             return { kind: "nativeGroup", label, children: group.children.slice() };
@@ -148,8 +149,69 @@
         return { kind: "single", label, id: ids[0], ids, ambiguous: ids.length > 1 };
     }
 
+    // The saved wheel. `model` is 8 items: { kind: "quad", quad } | { kind: "single", id } | { kind: "keep" }.
+    // Quads are stored by phrase id, so a saved wheel stays valid if the pool order ever changes.
+    function serializeConfig(data, model) {
+        const slots = model.map(item => {
+            if (item && item.kind === "quad" && isValidQuad(data, item.quad)) {
+                return { kind: "quad", children: item.quad.children.map(p => data.pool[p].id),
+                    shown: data.pool[item.quad.children[item.quad.featured]].id };
+            }
+            if (item && item.kind === "single") return { kind: "single", id: item.id };
+            return { kind: "keep" };
+        });
+        return JSON.stringify({ v: 2, slots });
+    }
+
+    // The model saved by serializeConfig, or null when the text is not a version 2 wheel with 8 slots. A slot that
+    // no longer makes sense (an unknown phrase, a title that is not one of the children) becomes { kind: "keep" }.
+    function parseConfig(data, text) {
+        let parsed;
+        try { parsed = JSON.parse(text); } catch (error) { return null; }
+        if (!parsed || parsed.v !== 2 || !Array.isArray(parsed.slots) || parsed.slots.length !== SLOT_COUNT) return null;
+        const keep = { kind: "keep" };
+        return parsed.slots.map(item => {
+            if (!item) return keep;
+            if (item.kind === "quad" && Array.isArray(item.children) && item.children.length === OPTIONS) {
+                const positions = item.children.map(id => data.pool.findIndex(phrase => phrase.id === id));
+                if (positions.some(p => p < 0) || new Set(positions).size !== OPTIONS) return keep;
+                const shown = data.pool.findIndex(phrase => phrase.id === item.shown);
+                const children = positions.slice().sort((x, y) => x - y);
+                const featured = children.indexOf(shown);
+                return featured < 0 ? keep : { kind: "quad", quad: { children, featured } };
+            }
+            if (item.kind === "single" && data.phrases.some(phrase => phrase.id === item.id)) return { kind: "single", id: item.id };
+            return keep;
+        });
+    }
+
+    // The value the game writes into a four-option slot when it resets the wheel (observed: the first entry of the
+    // native dropdown, "Going In").
+    const RESET_PHRASE_ID = 1;
+
+    const sameChildren = (x, y) => x.length === y.length && x.every((value, i) => value === y[i]);
+
+    // What to do about one slot. `wanted` is the saved model of the slot, `read` its classification from the wheel,
+    // `fromStore` true when `wanted` was just loaded from the storage page (so the wheel is the stale side).
+    //   ok       the wheel already shows it     restore  write the saved value to the game
+    //   adopt    the player changed it: save what the wheel shows     skip  leave it alone
+    function reconcileSlot(wanted, read, slot, fromStore) {
+        if (read.kind === "empty" && slot === CONTEXTUAL_SLOT) return "skip";
+        if (wanted.kind === "quad") {
+            if (read.kind === "quad" && sameChildren(read.quad.children, wanted.quad.children)) return "ok";
+            if (fromStore || (read.kind === "single" && read.id === RESET_PHRASE_ID) || read.kind === "unknown" || read.kind === "empty") return "restore";
+            return "adopt";
+        }
+        if (wanted.kind === "single") {
+            if (read.kind === "single" && (read.id === wanted.id || (read.ids && read.ids.includes(wanted.id)))) return "ok";
+            return fromStore ? "restore" : "adopt";
+        }
+        return read.kind === "quad" || read.kind === "single" ? "adopt" : "skip";
+    }
+
     const api = { SLOT_COUNT, CONTEXTUAL_SLOT, OPTIONS, REVERSED_SLOTS, isValidQuad, encodeQuad, decodeQuad, featuredPosition, setOption,
-        setFeatured, startingQuad, sectorCenter, groupWheelEntries, buildIndex, classifySlot };
+        setFeatured, startingQuad, sectorCenter, groupWheelEntries, buildIndex, classifySlot, serializeConfig, parseConfig,
+        RESET_PHRASE_ID, reconcileSlot };
     if (typeof module !== "undefined" && module.exports) module.exports = api;
     else global.CW_CORE = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

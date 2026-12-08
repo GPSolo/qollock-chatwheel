@@ -2,6 +2,7 @@
 /native/
 /builds/
 node_modules/
+/docs/gamebanana-description.md
 *.vpk
 *.vxml_c
 *.vcss_c

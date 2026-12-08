@@ -5,15 +5,15 @@ usage: make_vdata.py SRC DST CONFIG.json
 CONFIG is {"swaps": [{"parent": 24, "slot": 0, "phrase": 63}, ...],
            "groups": [{"id": 200, "template": 24, "children": [63, 64, 61]}, ...]} using phrase option IDs.
 "pools": [{"template": 24, "base": 1000, "capacity": 72, "phrases": [63, 64, 61, ...], "bindable": false}] generates
-one nested parent for every choice of four different pool phrases and which of them the parent shows: the parent's
-label is that phrase's, and its four children are the four phrases, listed in pool order (the order of "phrases").
-The children are the game's own phrases, so releasing on one sends it to other players; the generated parent has
-an option ID that only this game knows, so a release on the parent itself reaches no one. Option ID:
-base + shown * C(capacity, 4) + a + C(b, 2) + C(c, 3) + C(d, 4), where a < b < c < d are the children's pool
-positions and `shown` is the index (0-3) of the child whose label the parent shows. The ID does not depend on the
-pool size, so a pool that only grows at the end keeps every saved ID meaning the same thing; "capacity" (default
-72, at least the pool size) fixes the ID space. "max_parents" (default 1,000,000) refuses pools that would
-generate more.
+one nested parent for every choice of four different pool phrases: its four children are the four phrases, listed
+in pool order (the order of "phrases"), and the parent shows its first (lowest pool position) child: its label,
+message, concept and icon are that child's. The children are the game's own phrases, so releasing on one sends it to
+other players; the generated parent has an option ID that only this game knows, so a release on the parent itself
+reaches no one, and the fields that only matter for such a release (marker, sound, recipients, self message,
+sub-navigation flag) are left out. Option ID: base + a + C(b, 2) + C(c, 3) + C(d, 4), where a < b < c < d are the
+children's pool positions. The ID does not depend on the pool size, so a pool that only grows at the end keeps every
+saved ID meaning the same thing; "capacity" (default 72, at least the pool size) fixes the ID space.
+"max_parents" (default 1,000,000) refuses pools that would generate more.
 A group is a new nested parent cloned from the template parent (same icon, label and concept)
 with its own option ID and the listed children. Either key may be omitted, not both.
 `slot` is the 0-based position in the parent's native child list (for lane parents:
@@ -33,6 +33,9 @@ NO_PHRASE_IDS = set(range(13, 17)) | set(range(35, 38))
 # first child, because releasing on the parent sends the parent's own phrase (the lane concept would say "Push!").
 SEND_KEYS = ("m_ePingConcept", "m_ePingMarkerInfo", "m_ePingWheelSoundType", "m_eRecipientsType",
              "m_strCommsWheelLabelToken", "m_strMessageToken", "m_strSelfMessageToken")
+# Fields only a release on the parent itself would use, and that reaches no one; a generated parent leaves them out.
+TRIM_KEYS = ("m_ePingMarkerInfo", "m_ePingWheelSoundType", "m_eRecipientsType", "m_strSelfMessageToken",
+             "m_bIsSubnavMessage")
 REQUIRED_KEYS = ("m_ePingConcept", "m_strCommsWheelLabelToken", "m_strMessageToken")
 
 
@@ -85,10 +88,13 @@ DEFAULT_MAX_PARENTS = 1_000_000
 DEFAULT_CAPACITY = 72
 
 
-def pool_option_id(base, capacity, shown, a, b, c, d):
-    """base + shown * C(capacity, 4) + the combinatorial-number-system rank of the children a < b < c < d."""
-    return (base + shown * (capacity * (capacity - 1) * (capacity - 2) * (capacity - 3) // 24)
-            + a + b * (b - 1) // 2 + c * (c - 1) * (c - 2) // 6 + d * (d - 1) * (d - 2) * (d - 3) // 24)
+def pool_option_id(base, a, b, c, d):
+    """base + the combinatorial-number-system rank of the children a < b < c < d."""
+    return base + a + b * (b - 1) // 2 + c * (c - 1) * (c - 2) // 6 + d * (d - 1) * (d - 2) * (d - 3) // 24
+
+
+def choose4(n):
+    return n * (n - 1) * (n - 2) * (n - 3) // 24
 
 
 def token_hash(name):
@@ -120,7 +126,7 @@ def unique_name(gid, used, hasher=token_hash):
 
 
 def generate_pool(text, entries, by_id, new_ids, spans, pool):
-    """Return (offset, text) inserting one parent per (four pool phrases, which one the parent shows)."""
+    """Return (offset, text) inserting one parent per choice of four pool phrases."""
     template_id, base, pool_ids = pool.get("template"), pool.get("base"), pool.get("phrases")
     bindable = pool.get("bindable", False)
     limit = pool.get("max_parents", DEFAULT_MAX_PARENTS)
@@ -137,10 +143,10 @@ def generate_pool(text, entries, by_id, new_ids, spans, pool):
     size = len(pool_ids)
     if not isinstance(capacity, int) or isinstance(capacity, bool) or capacity < size or capacity > 200:
         raise ConfigError(f"pool: capacity must be an integer from the pool size ({size}) to 200")
-    count = 4 * size * (size - 1) * (size - 2) * (size - 3) // 24
+    count = choose4(size)
     if count > limit:
         raise ConfigError(f"pool: {size} phrases generate {count} parents, more than max_parents ({limit})")
-    span = range(base, base + 4 * (capacity * (capacity - 1) * (capacity - 2) * (capacity - 3) // 24))
+    span = range(base, base + choose4(capacity))
     if span.stop > 2 ** 31:
         raise ConfigError("pool: option IDs would overflow")
     pool_names = []
@@ -165,10 +171,10 @@ def generate_pool(text, entries, by_id, new_ids, spans, pool):
             or any(span.start < other.stop and other.start < span.stop for other in spans):
         raise ConfigError(f"pool: option IDs {span.start}..{span.stop - 1} collide with existing IDs")
     spans.append(span)
-    # One body per shown phrase, with the name, id and child list left as placeholders. The parent takes the shown
-    # phrase's label and fields, and is not offered as a key binding.
+    # One body per lowest child (a parent shows its first child), with the name, id and child list left as
+    # placeholders. The parent is not offered as a key binding.
     bodies = []
-    for name in pool_names:
+    for name in pool_names[:size - 3]:
         shown = entries[name]["body"]
         body = template_body.replace(f'"{template}"', '"@@NAME@@"', 1)
         body = re.sub(r"(m_vecSubnavMessageNames = \n\t\t\[\n).*?(\t\t\]\n)", lambda m: m.group(1) + "@@KIDS@@" + m.group(2), body, flags=re.S)
@@ -176,6 +182,8 @@ def generate_pool(text, entries, by_id, new_ids, spans, pool):
         body = re.sub(r"m_bKeybindable = (true|false)", "m_bKeybindable = false", body)
         for key in SEND_KEYS:
             body = set_or_remove(body, key, line_value(shown, key))
+        for key in TRIM_KEYS:
+            body = set_or_remove(body, key, None)
         icon = line_value(shown, "m_strIcon")
         if icon is not None:
             body = set_or_remove(body, "m_strIcon", icon)
@@ -185,10 +193,9 @@ def generate_pool(text, entries, by_id, new_ids, spans, pool):
     used = {token_hash(existing) for existing in entries}
     for children in itertools.combinations(range(size), 4):
         kids = "".join(kid_lines[i] for i in children)
-        for shown in range(4):
-            gid = pool_option_id(base, capacity, shown, *children)
-            generated.append(bodies[children[shown]].replace("@@NAME@@", unique_name(gid, used)).replace("@@ID@@", str(gid))
-                             .replace("@@KIDS@@", kids))
+        gid = pool_option_id(base, *children)
+        generated.append(bodies[children[0]].replace("@@NAME@@", unique_name(gid, used)).replace("@@ID@@", str(gid))
+                         .replace("@@KIDS@@", kids))
     return end, "".join(generated)
 
 

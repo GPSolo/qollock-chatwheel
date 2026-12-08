@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from make_vdata import ConfigError, apply_swaps, parse_entries, token_hash, unique_name  # noqa: E402
+from make_vdata import ConfigError, TRIM_KEYS, apply_swaps, parse_entries, token_hash, unique_name  # noqa: E402
 
 VDATA = '''<!-- kv3 -->
 {
@@ -168,10 +168,10 @@ LAST_LINE_PHRASE = (
 )
 
 
-def option_id(shown, children, capacity=CAPACITY, base=1000):
+def option_id(children, base=1000):
     """The documented id, written out independently of make_vdata's helper."""
     a, b, c, d = children
-    return base + shown * math.comb(capacity, 4) + math.comb(a, 1) + math.comb(b, 2) + math.comb(c, 3) + math.comb(d, 4)
+    return base + math.comb(a, 1) + math.comb(b, 2) + math.comb(c, 3) + math.comb(d, 4)
 
 
 class PoolTests(unittest.TestCase):
@@ -184,19 +184,18 @@ class PoolTests(unittest.TestCase):
         entries = parse_entries(apply_swaps(POOL_VDATA, self.pool(**overrides)))
         return {e["id"]: e for n, e in entries.items() if n.startswith("CW ")}
 
-    def test_one_parent_per_set_of_four_and_shown_phrase_with_the_documented_id(self):
+    def test_one_parent_per_set_of_four_with_the_documented_id(self):
         generated = self.generated()
-        self.assertEqual(len(generated), 15 * 4)
+        self.assertEqual(len(generated), 15)
         for children in itertools.combinations(range(6), 4):
-            for shown in range(4):
-                entry = generated[option_id(shown, children)]
-                self.assertEqual(entry["children"], [POOL_NAMES[i] for i in children])
-                self.assertIn(POOL_TOKENS[children[shown]], entry["body"])
+            entry = generated[option_id(children)]
+            self.assertEqual(entry["children"], [POOL_NAMES[i] for i in children])
+            self.assertIn(POOL_TOKENS[children[0]], entry["body"])
 
     def test_ids_do_not_depend_on_the_pool_size(self):
         small = self.generated(phrases=POOL_IDS[:5])
         large = self.generated()
-        self.assertEqual(len(small), 5 * 4)
+        self.assertEqual(len(small), 5)
         for gid, entry in small.items():
             self.assertEqual(large[gid]["children"], entry["children"])
 
@@ -208,24 +207,28 @@ class PoolTests(unittest.TestCase):
             self.assertNotIn("PUSH_LANE", entry["body"])
         self.assertTrue(all(e["bindable"] for e in self.generated(bindable=True).values()))
 
-    def test_parent_takes_the_shown_phrases_fields_not_the_templates(self):
-        by_shown = {}
+    def test_parent_takes_its_first_childs_fields_not_the_templates(self):
+        by_first = {}
         for gid, entry in self.generated().items():
-            shown = (gid - 1000) // math.comb(CAPACITY, 4)
-            children = next(c for c in itertools.combinations(range(6), 4) if option_id(shown, c) == gid)
-            by_shown.setdefault(children[shown], entry["body"])
-        self.assertIn('m_ePingConcept = "CITADEL_PING_GOING_TO_RAT"', by_shown[0])
-        self.assertNotIn("m_ePingMarkerInfo", by_shown[0])       # the template's marker must not leak through
-        self.assertIn('m_ePingConcept = "CITADEL_PING_SPLIT"', by_shown[1])
-        self.assertIn("k_EPingMarkerInfo_ShowMarkerAndSound", by_shown[1])
-        self.assertNotIn("HideMarkerAndSound", by_shown[1])
-        self.assertEqual(by_shown[2].count("m_ePingConcept"), 1)
+            children = next(c for c in itertools.combinations(range(6), 4) if option_id(c) == gid)
+            by_first.setdefault(children[0], entry["body"])
+        self.assertIn('m_ePingConcept = "CITADEL_PING_GOING_TO_RAT"', by_first[0])
+        self.assertIn('m_ePingConcept = "CITADEL_PING_SPLIT"', by_first[1])
+        self.assertEqual(by_first[2].count("m_ePingConcept"), 1)
+        self.assertNotIn("PUSH_LANE", by_first[2])
+
+    def test_fields_that_only_matter_for_a_release_on_the_parent_are_left_out(self):
+        for entry in self.generated().values():
+            for key in TRIM_KEYS:
+                self.assertNotIn(key, entry["body"])
+            self.assertIn("m_bCommsWheelBindable = false", entry["body"])
+            self.assertIn("m_bKeybindable = false", entry["body"])
 
     def test_a_phrase_whose_last_line_is_a_required_field_is_accepted_and_copied(self):
         vdata = POOL_VDATA.replace('\t"Hidden" = ', LAST_LINE_PHRASE + '\t"Hidden" = ')
-        entries = parse_entries(apply_swaps(vdata, self.pool(phrases=[63, 64, 61, 62, 51])))
+        entries = parse_entries(apply_swaps(vdata, self.pool(phrases=[51, 63, 64, 61, 62])))
         shown = [e for n, e in entries.items() if n.startswith("CW ") and "#never" in e["body"]]
-        self.assertEqual(len(shown), 4)    # four of the five sets contain it, and each shows it once
+        self.assertEqual(len(shown), 4)    # it is the lowest position, so the four sets containing it show it
         for parent in shown:
             self.assertIn('m_ePingConcept = "CITADEL_PING_NEVERMIND"', parent["body"])
             self.assertEqual(parent["body"].count("m_ePingConcept"), 1)
@@ -242,7 +245,7 @@ class PoolTests(unittest.TestCase):
             self.pool(phrases=POOL_IDS[:5] + [7]), self.pool(phrases=POOL_IDS[:5] + [500]), self.pool(template=63),
             self.pool(base=0), self.pool(base=True), self.pool(template=7), self.pool(bindable="yes"),
             self.pool(base=10),   # the id range includes the existing ID 24
-            self.pool(max_parents=59), self.pool(max_parents=0),
+            self.pool(max_parents=14), self.pool(max_parents=0),
             self.pool(capacity=5), self.pool(capacity=2000), self.pool(capacity=True),
             {"pools": [self.pool()["pools"][0], self.pool()["pools"][0]]},
         ]
@@ -251,7 +254,7 @@ class PoolTests(unittest.TestCase):
                 apply_swaps(POOL_VDATA, config)
 
     def test_a_pool_may_not_reach_into_a_groups_id(self):
-        config = {"groups": [{"id": 1100, "template": 24, "children": [63]}], **self.pool()}
+        config = {"groups": [{"id": 1050, "template": 24, "children": [63]}], **self.pool()}
         with self.assertRaises(ConfigError):
             apply_swaps(POOL_VDATA, config)
 
@@ -297,11 +300,12 @@ class SettingsPageAgreesWithGeneratorTests(unittest.TestCase):
         )
         out = subprocess.run(["node", "-e", script, str(core), json.dumps(sorted(generated))], capture_output=True, text=True, check=True)
         decoded = dict((id, quad) for id, quad in json.loads(out.stdout))
-        self.assertEqual(len(decoded), 60)
+        self.assertEqual(len(decoded), 15)
         for gid, entry in generated.items():
             quad = decoded[gid]
             self.assertEqual([POOL_NAMES[i] for i in quad["children"]], entry["children"])
-            self.assertIn(POOL_TOKENS[quad["children"][quad["featured"]]], entry["body"])
+            self.assertEqual(quad["featured"], 0)
+            self.assertIn(POOL_TOKENS[quad["children"][0]], entry["body"])
 
 
 if __name__ == "__main__":
